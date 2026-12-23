@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/English-Hub1/SGSS-Share-App/releases">Releases</a> •
+  <a href="https://github.com/Walusimbi-Leon/SGSS-Share-App/releases">Releases</a> •
   <a href="https://donate-to-sgss.pages.dev/">Donate</a> •
   <a href="https://discord.gg/sRdgEJmDwp">Discord</a> •
   <a href="LICENSE">Apache-2.0 License</a>
@@ -26,7 +26,7 @@
 
 ## Download
 
-Download the latest Windows installer (`.exe`) from the [GitHub Releases](https://github.com/English-Hub1/SGSS-Share-App/releases) page.
+Download the latest Windows installer (`.exe`) from the [GitHub Releases](https://github.com/Walusimbi-Leon/SGSS-Share-App/releases) page.
 
 ## Privacy
 
