@@ -1,0 +1,193 @@
+name: Build and Release Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_date:
+        description: "Release version date (YYYY.M.D). Leave empty to use today's UTC date."
+        required: false
+        type: string
+      repo_display_name:
+        description: "Display name prefix for the release artifact."
+        required: false
+        default: "SGSS-Share-App"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    env:
+      FLUTTER_VERSION: "3.41.9"
+      RUST_VERSION: "1.97.1"
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute release metadata
+        id: meta
+        shell: bash
+        run: |
+          DATE_STR="${{ inputs.release_date }}"
+          if [ -z "$DATE_STR" ]; then
+            DATE_STR="$(date -u +%-Y.%-m.%-d)"
+          fi
+          PREFIX="${{ inputs.repo_display_name }}"
+          if [ -z "$PREFIX" ]; then
+            PREFIX="SGSS-Share-App"
+          fi
+          TAG="Version-$DATE_STR"
+          ASSET_NAME="${PREFIX}-${TAG}.apk"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "asset_name=$ASSET_NAME" >> "$GITHUB_OUTPUT"
+          echo "Release tag: $TAG"
+          echo "Asset name: $ASSET_NAME"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install required Android SDK & NDK packages
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+
+          NDK_VERSION=$(grep -RhoE 'ndkVersion[[:space:]]*=[[:space:]]*"[0-9.]+"' "$FLUTTER_ROOT/packages/flutter_tools/gradle" 2>/dev/null | head -n1 | grep -oE '[0-9.]+' || true)
+          if [ -z "$NDK_VERSION" ]; then
+            NDK_VERSION="27.0.12077973"
+          fi
+          echo "Detected Flutter NDK version: $NDK_VERSION"
+
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;$NDK_VERSION"
+          "$SDKMANAGER" "platforms;android-37" || echo "platforms;android-37 not available in sdkmanager; continuing"
+
+      - name: Generate SGSS Android launcher icons
+        shell: bash
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+
+          src = Path("app/assets/img/sgss-share-app-icon.png")
+          res = Path("app/android/app/src/main/res")
+          icon = Image.open(src).convert("RGBA")
+
+          densities = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+          for folder, (legacy_px, fg_px) in densities.items():
+              out_dir = res / folder
+              out_dir.mkdir(parents=True, exist_ok=True)
+              icon.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS).save(out_dir / "ic_launcher.png")
+              if (out_dir / "ic_launcher_round.png").exists():
+                  icon.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS).save(out_dir / "ic_launcher_round.png")
+              canvas = Image.new("RGBA", (fg_px, fg_px), (0, 0, 0, 0))
+              inner = int(fg_px * 0.66)
+              resized = icon.resize((inner, inner), Image.Resampling.LANCZOS)
+              offset = (fg_px - inner) // 2
+              canvas.paste(resized, (offset, offset), resized)
+              canvas.save(out_dir / "ic_launcher_foreground.png")
+
+          adaptive_xml = res / "mipmap-anydpi-v26" / "ic_launcher.xml"
+          if adaptive_xml.exists():
+              adaptive_xml.write_text(
+                  '<?xml version="1.0" encoding="utf-8"?>
+'
+                  '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+'
+                  '    <background android:drawable="@color/ic_launcher_background"/>
+'
+                  '    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+'
+                  '</adaptive-icon>
+',
+                  encoding="utf-8",
+              )
+          print("Generated SGSS Share App launcher icons.")
+          PY
+
+      - name: Configure release signing
+        shell: bash
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [ -z "$SIGNING_KEYSTORE_BASE64" ] || [ -z "$SIGNING_STORE_PASSWORD" ] || [ -z "$SIGNING_KEY_ALIAS" ] || [ -z "$SIGNING_KEY_PASSWORD" ]; then
+            echo "::error::Missing Android signing secrets (SIGNING_KEYSTORE_BASE64, SIGNING_STORE_PASSWORD, SIGNING_KEY_ALIAS, SIGNING_KEY_PASSWORD)."
+            exit 1
+          fi
+          echo "$SIGNING_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > app/android/release-keystore.p12
+          cat > app/android/key.properties <<EOF
+          storePassword=$SIGNING_STORE_PASSWORD
+          keyPassword=$SIGNING_KEY_PASSWORD
+          keyAlias=$SIGNING_KEY_ALIAS
+          storeFile=$GITHUB_WORKSPACE/app/android/release-keystore.p12
+          EOF
+
+      - name: Install Flutter dependencies
+        working-directory: app
+        run: flutter pub get
+
+      - name: Build Android Release APK
+        working-directory: app
+        run: flutter build apk --release
+
+      - name: Verify signed APK and stage artifact
+        shell: bash
+        run: |
+          BUILT_APK="app/build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -f "$BUILT_APK" ]; then
+            echo "::error::Expected APK not found at $BUILT_APK"
+            exit 1
+          fi
+          APKSIGNER="${ANDROID_HOME}/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "$BUILT_APK"
+          mkdir -p release-artifacts
+          TARGET_APK="release-artifacts/${{ steps.meta.outputs.asset_name }}"
+          cp "$BUILT_APK" "$TARGET_APK"
+          ls -lh "$TARGET_APK"
+
+      - name: Clean up signing files
+        if: always()
+        shell: bash
+        run: rm -f app/android/release-keystore.p12 app/android/key.properties
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: release-artifacts/${{ steps.meta.outputs.asset_name }}
