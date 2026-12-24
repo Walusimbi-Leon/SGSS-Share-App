@@ -115,24 +115,15 @@ jobs:
               offset = (fg_px - inner) // 2
               canvas.paste(resized, (offset, offset), resized)
               canvas.save(out_dir / "ic_launcher_foreground.png")
-
-          adaptive_xml = res / "mipmap-anydpi-v26" / "ic_launcher.xml"
-          if adaptive_xml.exists():
-              adaptive_xml.write_text(
-                  '<?xml version="1.0" encoding="utf-8"?>
-'
-                  '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-'
-                  '    <background android:drawable="@color/ic_launcher_background"/>
-'
-                  '    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
-'
-                  '</adaptive-icon>
-',
-                  encoding="utf-8",
-              )
           print("Generated SGSS Share App launcher icons.")
           PY
+          cat <<'XML' > app/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          XML
 
       - name: Configure release signing
         shell: bash
@@ -147,7 +138,7 @@ jobs:
             exit 1
           fi
           echo "$SIGNING_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > app/android/release-keystore.p12
-          cat > app/android/key.properties <<EOF
+          cat <<EOF > app/android/key.properties
           storePassword=$SIGNING_STORE_PASSWORD
           keyPassword=$SIGNING_KEY_PASSWORD
           keyAlias=$SIGNING_KEY_ALIAS
